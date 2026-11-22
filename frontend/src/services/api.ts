@@ -102,6 +102,12 @@ export const api = {
     return (await http.post<CategoriaDespesa>('/despesas/categorias', { nome, tipo })).data
   },
   async criarDespesa(payload: NovaDespesa) { return (await http.post<Titulo>('/despesas', payload)).data },
+  async criarDespesaQuitada(despesa: NovaDespesa, dataPagamento: string) {
+    return (await http.post<Titulo>('/despesas/quitada', { despesa, dataPagamento })).data
+  },
+  async ativarCategoriaDespesa(id: number, ativa: boolean) {
+    return (await http.patch<CategoriaDespesa>(`/despesas/categorias/${id}/ativa`, { ativa })).data
+  },
   async resumoCategorias() { return (await http.get<ResumoCategoria[]>('/despesas/categorias/resumo')).data },
   async estornar(id: number, pagamentoId: number, motivo: string) {
     return (await http.post<Titulo>(`/titulos/${id}/pagamentos/${pagamentoId}/estornar`, { motivo })).data

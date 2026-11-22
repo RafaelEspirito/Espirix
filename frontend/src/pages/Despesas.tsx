@@ -26,6 +26,10 @@ export function Despesas() {
   const [opcaoFornecedor, setOpcaoFornecedor] = useState(-1)
   const [form, setForm] = useState(NOVO)
   const [categoria, setCategoria] = useState({ nome: '', tipo: 'VARIAVEL' as TipoCategoria })
+  const [paginaCategorias, setPaginaCategorias] = useState(0)
+  const [buscaCategoria, setBuscaCategoria] = useState('')
+  const [pagarNoCadastro, setPagarNoCadastro] = useState(false)
+  const [dataBaixaCadastro, setDataBaixaCadastro] = useState(hojeISO())
   const [erro, setErro] = useState('')
   const [sucesso, setSucesso] = useState('')
   const [busy, setBusy] = useState(false)
@@ -85,8 +89,16 @@ export function Despesas() {
     if (form.dataVencimento < form.dataEmissao) {setErro('Vencimento anterior a emissao.');return}
     const payload: NovaDespesa = { fornecedorId:Number(form.fornecedorId), categoriaId:Number(form.categoriaId),
       descricao:form.descricao,valor,dataEmissao:form.dataEmissao,dataVencimento:form.dataVencimento,observacao:form.observacao }
+    if (pagarNoCadastro && (!dataBaixaCadastro || dataBaixaCadastro > hojeISO())) { setErro('Informe uma data de pagamento válida e não futura.'); return }
+    if (pagarNoCadastro && !window.confirm(`Cadastrar e quitar agora a despesa de ${brl(valor)}? A baixa será efetivada no banco.`)) return
     setBusy(true);setErro('')
-    try {await api.criarDespesa(payload);setForm(NOVO());setBuscaFornecedor('');setMostrarFornecedores(false);setSucesso('Despesa pendente cadastrada e incluida no dashboard A Pagar.');setPage(0);setReload(v=>v+1)}
+    try {
+      if (pagarNoCadastro) await api.criarDespesaQuitada(payload, dataBaixaCadastro)
+      else await api.criarDespesa(payload)
+      setForm(NOVO());setBuscaFornecedor('');setMostrarFornecedores(false)
+      setSucesso(pagarNoCadastro ? 'Despesa cadastrada e quitada com histórico de pagamento.' : 'Despesa pendente cadastrada e incluída no dashboard A Pagar.')
+      setPagarNoCadastro(false);setDataBaixaCadastro(hojeISO());setPage(0);setReload(v=>v+1)
+    }
     catch(e){setErro(mensagemErro(e))}finally{setBusy(false)}
   }
   async function quitar(t: Titulo) {
@@ -118,6 +130,16 @@ export function Despesas() {
     window.scrollTo({top:0,behavior:'smooth'})
   }
   const max = Math.max(1,...resumo.map(item=>item.totalPagoMes))
+  const categoriasFiltradas = categorias.filter(c => c.nome.toLocaleLowerCase('pt-BR').includes(buscaCategoria.toLocaleLowerCase('pt-BR')))
+  const paginasCategorias = Math.max(1, Math.ceil(categoriasFiltradas.length / 8))
+  const paginaCategoriaAtual = Math.min(paginaCategorias, paginasCategorias - 1)
+  async function alternarCategoria(c: CategoriaDespesa) {
+    if (!window.confirm(c.ativa ? 'Arquivar a categoria? Os lançamentos históricos serão preservados.' : 'Reativar esta categoria?')) return
+    setBusy(true); setErro('')
+    try { await api.ativarCategoriaDespesa(c.id, !c.ativa); setSucesso(c.ativa ? 'Categoria arquivada sem excluir lançamentos.' : 'Categoria reativada.'); setReload(v=>v+1) }
+    catch(e) { setErro(mensagemErro(e)) }
+    finally { setBusy(false) }
+  }
   return <div className="space-y-5">
     <SectionHeading title="Despesas manuais" subtitle="Categorias, lançamentos pendentes, vencimentos e pagamentos com histórico." />
     {erro && <ErrorNotice error={erro} onRetry={()=>setReload(v=>v+1)}/>}
@@ -174,12 +196,16 @@ export function Despesas() {
           <div className="grid sm:grid-cols-2 gap-3"><label className="field"><span>Categoria</span><select className="input" required value={form.categoriaId} onChange={e=>setForm(f=>({...f,categoriaId:e.target.value}))}><option value="">Selecione</option>{categorias.filter(c=>c.ativa).map(c=><option key={c.id} value={c.id}>{c.nome} ({c.tipo==='FIXA'?'Fixa':'Variável'})</option>)}</select></label><label className="field"><span>Valor (R$)</span><input className="input" inputMode="decimal" required value={form.valor} onChange={e=>setForm(f=>({...f,valor:e.target.value}))} placeholder="0,00"/></label></div>
           <div className="grid sm:grid-cols-2 gap-3"><label className="field"><span>Data de emissão</span><input className="input" type="date" required value={form.dataEmissao} max={hojeISO()} onChange={e=>setForm(f=>({...f,dataEmissao:e.target.value}))}/></label><label className="field"><span>Vencimento</span><input className="input" type="date" required value={form.dataVencimento} onChange={e=>setForm(f=>({...f,dataVencimento:e.target.value}))}/></label></div>
           <label className="field"><span>Observações (opcional)</span><input className="input" maxLength={300} value={form.observacao} onChange={e=>setForm(f=>({...f,observacao:e.target.value}))}/></label>
-          <Button type="submit" disabled={busy}><Plus size={16}/> {busy?'Salvando...':'Cadastrar despesa pendente'}</Button>
+          <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={pagarNoCadastro} onChange={e => setPagarNoCadastro(e.target.checked)}/> Esta despesa já foi paga</label>
+          {pagarNoCadastro && <label className="field"><span>Data efetiva do pagamento</span><input className="input" type="date" value={dataBaixaCadastro} max={hojeISO()} onChange={e => setDataBaixaCadastro(e.target.value)} required/></label>}
+          <Button type="submit" disabled={busy}><Plus size={16}/> {busy?'Salvando...':pagarNoCadastro?'Cadastrar e quitar despesa':'Cadastrar despesa pendente'}</Button>
         </form>
       </Card>
       <Card><CardTitle title="Categorias de despesas" subtitle="Separação por custos fixos e variáveis."/>
         <form className="space-y-3 mb-4" onSubmit={salvarCategoria}><label className="field"><span>Categoria</span><input className="input" maxLength={100} required placeholder="Ex.: Energia, Transporte, Salários" value={categoria.nome} onChange={e=>setCategoria(v=>({...v,nome:e.target.value}))}/></label><label className="field"><span>Tipo</span><select className="input" value={categoria.tipo} onChange={e=>setCategoria(v=>({...v,tipo:e.target.value as TipoCategoria}))}><option value="FIXA">Custo fixo</option><option value="VARIAVEL">Custo variável</option></select></label><Button type="submit" variant="secondary" disabled={busy}><Plus size={16}/> Criar categoria</Button></form>
-        <div className="space-y-2">{categorias.map(c=><div key={c.id} className="flex justify-between items-center gap-2 text-sm py-2 border-t subtle-border"><span>{c.nome}</span><span className="muted text-xs">{c.tipo==='FIXA'?'Fixa':'Variável'}</span></div>)}</div>
+        <label className="field mb-3"><span>Pesquisar categoria</span><input className="input" value={buscaCategoria} onChange={e => {setBuscaCategoria(e.target.value);setPaginaCategorias(0)}} placeholder="Digite para filtrar"/></label>
+        <div className="space-y-2">{categoriasFiltradas.slice(paginaCategoriaAtual*8,(paginaCategoriaAtual+1)*8).map(c=><div key={c.id} className="flex justify-between items-center gap-2 text-sm py-2 border-t subtle-border"><span className={c.ativa ? '' : 'muted'}>{c.nome}{!c.ativa && <span className="ml-2 text-xs">(arquivada)</span>}</span><div className="flex items-center gap-2"><span className="muted text-xs">{c.tipo==='FIXA'?'Fixa':'Variável'}</span><Button type="button" variant="secondary" disabled={busy} onClick={() => void alternarCategoria(c)}>{c.ativa ? 'Arquivar' : 'Reativar'}</Button></div></div>)}</div>
+        <div className="flex items-center justify-between gap-2 text-xs muted pt-3"><span>{categoriasFiltradas.length} categoria(s) · Página {paginaCategoriaAtual+1}/{paginasCategorias}</span><div className="flex gap-2"><Button type="button" variant="secondary" disabled={paginaCategoriaAtual===0} onClick={() => setPaginaCategorias(v=>Math.max(0,v-1))}>Anterior</Button><Button type="button" variant="secondary" disabled={paginaCategoriaAtual>=paginasCategorias-1} onClick={() => setPaginaCategorias(v=>v+1)}>Próxima</Button></div></div>
       </Card>
     </div>}
     <div className="grid lg:grid-cols-[1.1fr_1fr] gap-5">
@@ -192,7 +218,7 @@ export function Despesas() {
     </Card>
     {detalhe && <Modal title="Detalhes e pagamentos" subtitle={detalhe.descricao||detalhe.numeroNota} onClose={()=>setDetalhe(null)}>
       <div className="grid sm:grid-cols-2 gap-3 mb-5"><div className="mini-stat">Vencimento: {dataBR(detalhe.dataVencimento)}</div><div className="mini-stat">Saldo: <PrivateText>{brl(detalhe.saldoDevedor)}</PrivateText></div></div>
-      {podeEditar && detalhe.saldoDevedor>0 && <div className="flex flex-wrap items-end gap-3 mb-5"><label className="field"><span>Data real do pagamento</span><input type="date" className="input" value={dataPagamento} min={detalhe.dataEmissao} max={hojeISO()} onChange={e=>setDataPagamento(e.target.value)}/></label><Button disabled={busy} onClick={()=>void quitar(detalhe)}><CheckCircle2 size={16}/> Quitar saldo</Button></div>}
+      {podeEditar && detalhe.saldoDevedor>0 && <div className="flex flex-wrap items-end gap-3 mb-5"><label className="field"><span>Data real do pagamento</span><input type="date" className="input" value={dataPagamento} max={hojeISO()} onChange={e=>setDataPagamento(e.target.value)}/></label><Button disabled={busy} onClick={()=>void quitar(detalhe)}><CheckCircle2 size={16}/> Quitar saldo</Button></div>}
       {podeEditar && detalhe.origemArquivo==='MANUAL' && detalhe.categoriaId && <div className="mb-5"><Button variant="secondary" onClick={()=>repetirProximoMes(detalhe)}>Preparar repetição no próximo mês</Button><p className="text-xs muted mt-2">Não cria lançamentos automaticamente.</p></div>}
       <h3 className="font-semibold mb-3">Histórico de pagamentos</h3>
       {historico.length ? <div className="space-y-2">{historico.map(p=><div className="mini-stat flex flex-wrap justify-between items-center gap-3" key={p.id}><div><p className="font-semibold"><PrivateText>{brl(p.valor)}</PrivateText> · {dataBR(p.dataPagamento)}</p><p className="muted text-xs">{p.estornadoEm ? `Estornado: ${p.motivoEstorno}` : p.origem==='MANUAL'?'Pagamento manual':'Importado'}</p></div>{podeEditar && !p.estornadoEm && p.origem==='MANUAL' && <Button variant="secondary" disabled={busy} onClick={()=>void estornar(detalhe,p)}><RotateCcw size={15}/> Estornar</Button>}</div>)}</div> : <Empty title="Nenhum pagamento registrado"/>}

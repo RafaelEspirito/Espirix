@@ -2,10 +2,12 @@ package br.com.espiritolabs.espirix.controller;
 
 import br.com.espiritolabs.espirix.domain.*;
 import br.com.espiritolabs.espirix.dto.ApiDtos.TituloResponse;
+import br.com.espiritolabs.espirix.dto.ApiDtos.PagamentoRequest;
 import br.com.espiritolabs.espirix.exception.BusinessException;
 import br.com.espiritolabs.espirix.repository.*;
 import br.com.espiritolabs.espirix.security.EmpresaAccess;
 import br.com.espiritolabs.espirix.service.DtoMapper;
+import br.com.espiritolabs.espirix.service.PaymentService;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 import lombok.RequiredArgsConstructor;
@@ -24,10 +26,12 @@ public class ExpenseController {
     private final AuditLogRepository auditoria;
     private final EmpresaAccess acesso;
     private final Clock clock;
+    private final PaymentService pagamentoService;
 
     public record CategoriaRequest(@NotBlank @Size(max=100) String nome,
                                    @NotNull ExpenseCategory.Type tipo) {}
     public record CategoriaResponse(Long id, String nome, ExpenseCategory.Type tipo, boolean ativa) {}
+    public record EstadoCategoria(@NotNull Boolean ativa) {}
     public record NovaDespesaRequest(@NotNull Long fornecedorId, @NotNull Long categoriaId,
             @NotBlank @Size(max=200) String descricao,
             @NotNull @PastOrPresent LocalDate dataEmissao,
@@ -35,6 +39,8 @@ public class ExpenseController {
             @NotNull @DecimalMin("0.01") @Digits(integer=17, fraction=2) BigDecimal valor,
             @Size(max=300) String observacao) {}
     public record CategoriaResumo(String nome, BigDecimal totalPagoMes) {}
+    public record NovaDespesaQuitadaRequest(@Valid @NotNull NovaDespesaRequest despesa,
+            @NotNull @PastOrPresent LocalDate dataPagamento) {}
 
     private static String chave(String valor) {
         return valor.strip().replaceAll("\\s+", " ").toUpperCase(Locale.ROOT);
@@ -55,6 +61,24 @@ public class ExpenseController {
         categorias.saveAndFlush(c);
         registrar("CATEGORIA_DESPESA", "categoria=" + c.getId());
         return new CategoriaResponse(c.getId(),c.getNome(),c.getTipo(),c.isAtiva());
+    }
+    @PatchMapping("/categorias/{id}/ativa") @Transactional
+    public CategoriaResponse ativarCategoria(@PathVariable Long id, @Valid @RequestBody EstadoCategoria request) {
+        ExpenseCategory c = categorias.findByIdAndEmpresaId(id, acesso.id())
+            .orElseThrow(() -> BusinessException.notFound("Categoria nao encontrada nesta empresa"));
+        if (c.isAtiva() != request.ativa()) {
+            c.setAtiva(request.ativa());
+            categorias.saveAndFlush(c);
+            registrar(request.ativa() ? "REATIVAR_CATEGORIA" : "ARQUIVAR_CATEGORIA", "categoria=" + id);
+        }
+        return new CategoriaResponse(c.getId(), c.getNome(), c.getTipo(), c.isAtiva());
+    }
+    @PostMapping("/quitada") @Transactional
+    public TituloResponse criarQuitada(@Valid @RequestBody NovaDespesaQuitadaRequest request) {
+        TituloResponse pendente = criar(request.despesa());
+        // Transacao unica: se a baixa falhar, o novo titulo sera revertido.
+        return pagamentoService.pagar(pendente.id(), new PagamentoRequest(
+            request.despesa().valor(), request.dataPagamento(), "Baixa ao cadastrar despesa"));
     }
     @PostMapping @Transactional
     public TituloResponse criar(@Valid @RequestBody NovaDespesaRequest request) {
